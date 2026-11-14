@@ -501,8 +501,8 @@ elif user_role == "⚙️ 일자리 추천":
                     final_score = float(a_index*0.7)
                     weight_info = "기타 채용 조건과의 일치도 점수 70% (최초)"
                 else:
-                    final_score = (a_index * 0.6) + (b_index * 0.4)
-                    weight_info = f"기타 채용 조건과의 일치도 점수({a_index:.1f}점)*0.6 + 유사 고령자의 선호도 점수({b_index}점)*0.4"
+                    final_score = (a_index * 0.7) + (b_index * 0.3)
+                    weight_info = f"기타 채용 조건과의 일치도 점수({a_index:.1f}점)*0.7 + 유사 고령자의 선호도 점수({b_index}점)*0.3"
 
                 scored_list.append({
                     "job": j,
