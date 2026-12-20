@@ -113,10 +113,9 @@ for code, category, name, desc in RAW_BUSINESS_DATA:
         "is_hours": code in HOURS_CODES
     }
 
-# 4. 세션 초기화
-# 4. 세션 초기화
+# 세션 초기화
 INITIAL_CHAT = [
-    {"role": "assistant", "content": "안녕하세요, 어르신! 반갑습니다. 프로필 작성을 도와드릴 도우미입니다. 먼저, 현재 어느 지역(시/군/구)에 살고 계신가요?"}
+    {"role": "assistant", "content": "안녕하세요, 어르신! 반갑습니다. 프로필 작성을 도와드릴 도우미입니다. 글자로 쓰시거나 마이크를 눌러 말씀해 주세요. 먼저, 현재 어느 지역(시/군/구)에 살고 계신가요?"}
 ]
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = list(INITIAL_CHAT)
@@ -165,7 +164,24 @@ def get_preferences_from_firestore():
     docs = db.collection("db2_preferences").stream()
     return {doc.id: doc.to_dict() for doc in docs}
 
-# Groq API 호출 헬퍼
+# Groq Whisper 음성 인식 (사투리 고려)
+def transcribe_audio_with_groq(client, audio_file):
+    try:
+        transcription = client.audio.transcriptions.create(
+            file=(audio_file.name, audio_file.getvalue()),
+            model="whisper-large-v3",
+            language="ko",
+            prompt=(
+                "어르신 구직 인터뷰입니다. 경상도, 전라도, 충청도, 제주도 등 한국어 사투리와 구어체가 포함될 수 있습니다. "
+                "예: 아이다, 거시기, 허리가 뻐근해유, 억수로, 밥 묵고, 일 좀 할라꼬, 글자 잘 모릅니다, 수원시 살구, 청소 일 해쓰요."
+            ),
+            temperature=0.0
+        )
+        return transcription.text.strip()
+    except Exception as e:
+        st.error(f"⚠️ 음성 인식 중 오류가 발생했습니다: {e}")
+        return None
+
 # Groq API 호출 헬퍼
 def call_groq_safe(client, messages, temperature=0.7, json_mode=False):
     priority_models = [
@@ -211,7 +227,7 @@ def call_groq_safe(client, messages, temperature=0.7, json_mode=False):
                     continue
                 break
     raise last_error
-    
+
 # 기타 채용 조건 일치도 점수 계산 (Groq)
 def calculate_a_index_with_llm(client, senior_exps, job_extras):
     exact_matched = list(set(job_extras).intersection(set(senior_exps)))
@@ -348,7 +364,7 @@ if user_role == "🏢 사업주 모드":
         st.write("등록된 일자리가 없습니다.")
 
 # ---------------------------------------------------------
-# [2] 구직자 모드
+# [2] 구직자 모드 (음성 + 타이핑 + 사투리/오타 고려)
 # ---------------------------------------------------------
 elif user_role == "👵 구직자 모드":
     st.header("👵 어르신을 위한 챗봇")
@@ -361,16 +377,35 @@ elif user_role == "👵 구직자 모드":
         for msg in st.session_state.chat_history:
             st.chat_message(msg["role"]).write(msg["content"])
 
-        if user_input := st.chat_input("답변을 입력하세요 (예: 나 수원시 살고 옛날에 청소 일 했어. 허리가 좀 아파.)"):
+        # 음성 및 타이핑 입력 받기
+        user_input = None
+        st.caption("👇 아래 마이크 버튼을 눌러 말씀하시거나, 맨 아래 칸에 글자로 입력해 주세요.")
+        audio_val = st.audio_input(
+            "🎤 음성으로 대답하기",
+            key=f"audio_{len(st.session_state.chat_history)}"
+        )
+        typed_val = st.chat_input("글자로 대답하기 (예: 나 수원시 살고 옛날에 청소 일 했어. 허리가 좀 아파.)")
+
+        if audio_val:
+            with st.spinner("말씀하신 내용을 듣고 있습니다..."):
+                user_input = transcribe_audio_with_groq(client, audio_val)
+        elif typed_val:
+            user_input = typed_val
+
+        if user_input:
             st.session_state.chat_history.append({"role": "user", "content": user_input})
             st.chat_message("user").write(user_input)
 
             system_prompt = (
                 "당신은 어르신의 일자리 프로필 작성을 위해 필요한 정보만 여쭤보는 친절한 한국어 인터뷰 도우미입니다.\n\n"
                 "[절대 준수 규칙]\n"
-                "1. 일자리 추천 절대 금지: 대화 중에 절대 특정 일자리, 직무, 근무지, 사업 내용을 언급하거나 추천하지 마세요. 일자리 매칭은 별도의 '일자리 추천' 메뉴에서 시스템이 자동으로 수행하므로 당신은 오직 정보만 수집합니다.\n"
-                "2. 한 번에 질문 딱 1개만: 어르신이 헷갈리지 않으시도록 반드시 한 턴에 질문 1개만 하세요. 절대 두 가지 이상을 한꺼번에 묻지 마세요.\n"
-                "3. 짧고 다정한 호응: 어르신 말씀에 1문장으로 따뜻하게 공감한 뒤, 아직 파악되지 않은 다음 항목 질문 1개만 이어가세요.\n\n"
+                "1. 사투리 및 오타 완벽 이해: 어르신이 사투리(예: '허리가 뻐근해유', '억수로 아프다', '밥 묵고', '거시기')나 "
+                "오타(예: '수원시 살구', '청소일 해쓰요')를 쓰시더라도 문맥으로 자연스럽게 이해하고 친절하게 응대하세요. "
+                "절대 오타나 사투리를 지적하거나 고쳐주지 마세요.\n"
+                "2. 일자리 추천 절대 금지: 대화 중에 절대 특정 일자리, 직무, 근무지, 사업 내용을 언급하거나 추천하지 마세요. "
+                "일자리 매칭은 별도의 '일자리 추천' 메뉴에서 시스템이 자동으로 수행하므로 당신은 오직 정보만 수집합니다.\n"
+                "3. 한 번에 질문 딱 1개만: 어르신이 헷갈리지 않으시도록 반드시 한 턴에 질문 1개만 하세요. 절대 두 가지 이상을 한꺼번에 묻지 마세요.\n"
+                "4. 짧고 다정한 호응: 어르신 말씀에 1문장으로 따뜻하게 공감한 뒤, 아직 파악되지 않은 다음 항목 질문 1개만 이어가세요.\n\n"
                 "[수집해야 할 5가지 프로필 항목]\n"
                 "1) 거주 지역 (시/군/구)\n"
                 "2) 글 읽기 및 쓰기 가능 여부\n"
@@ -381,7 +416,7 @@ elif user_role == "👵 구직자 모드":
                 "위 5가지 항목이 모두 파악되면 추가 질문이나 일자리 추천을 절대 하지 말고, 오직 아래 안내만 하세요:\n"
                 "\"말씀해 주신 내용을 모두 확인했습니다! 아래의 '💾 내 일자리 프로필 저장하기' 버튼을 누르신 뒤, 왼쪽 메뉴에서 '⚙️ 일자리 추천'을 선택해 주세요.\""
             )
-            
+
             messages = [{"role": "system", "content": system_prompt}] + st.session_state.chat_history
 
             with st.chat_message("assistant"):
@@ -389,6 +424,7 @@ elif user_role == "👵 구직자 모드":
                     bot_reply = call_groq_safe(client, messages=messages, temperature=0.7, json_mode=False)
                     st.write(bot_reply)
                     st.session_state.chat_history.append({"role": "assistant", "content": bot_reply})
+                    st.rerun()  # audio_input 위젯 초기화 및 무한 루프 방지
                 except Exception as e:
                     st.error(f"⚠️ Groq API 오류가 발생했습니다: {e}")
 
@@ -409,6 +445,12 @@ elif user_role == "👵 구직자 모드":
                 parse_prompt = (
                     "다음 대화 내역 전체를 분석하여 구직자의 프로필을 JSON 형식으로만 파싱해 주세요.\n"
                     "반드시 JSON 포맷만을 출력해야 합니다. 파악되지 않은 값은 기본값(false 또는 null)을 넣으세요.\n\n"
+                    "[사투리 및 오타 정규화 규칙]\n"
+                    "1. 지역명(region_sigungu): 오타나 줄임말을 표준 시/군/구 명칭으로 교정하세요. (예: '수원 살구' -> '수원시', '관악' -> '관악구')\n"
+                    "2. 건강/가능 여부(has_literacy, can_walking, can_hours): 사투리 및 구어체 표현을 정확히 해석하세요. "
+                    "(예: '허리가 아파유', '다리가 성치 않아', '오래 못 서 있어' -> can_walking: false)\n"
+                    "3. 경력(experiences): 오타나 사투리 직무 표현을 표준어 키워드로 정제하세요. "
+                    "(예: '밥해쓰요', '반찬 만드렀어' -> ['요리', '조리'], '애 봐줬어' -> ['돌봄', '보육'])\n\n"
                     "JSON 키 항목:\n"
                     "- region_sigungu (string: 시/군/구, 예: '수원시')\n"
                     "- has_literacy (boolean: 읽기/쓰기 가능 여부)\n"
@@ -498,7 +540,7 @@ elif user_role == "⚙️ 일자리 추천":
                 b_index = min(select_cnt * 10, 100)
 
                 if select_cnt == 0:
-                    final_score = float(a_index*0.7)
+                    final_score = float(a_index * 0.7)
                     weight_info = "기타 채용 조건과의 일치도 점수 70% (최초)"
                 else:
                     final_score = (a_index * 0.7) + (b_index * 0.3)
@@ -509,24 +551,4 @@ elif user_role == "⚙️ 일자리 추천":
                     "a_index": a_index,
                     "b_index": b_index,
                     "final_score": final_score,
-                    "weight_info": weight_info,
-                    "matched": matched_reasons
-                })
-
-        scored_list.sort(key=lambda x: x["final_score"], reverse=True)
-
-        st.subheader("🏆 맘에 드는 일자리 순위")
-
-        if not scored_list:
-            st.info("조건에 부합하는 일자리가 없습니다.")
-        else:
-            for rank, item in enumerate(scored_list, 1):
-                j = item["job"]
-                with st.expander(f"✨ [{rank}위] {j['title']} (최종 점수: {item['final_score']:.1f}점)", expanded=True):
-                    st.write(f"- **사업체명**: {j['company_name']} | **사업코드**: `{j['code']}`")
-                    st.write(f"- **기타 채용 조건과의 일치도**: **{item['a_index']:.1f}점** (매칭 판단: `{', '.join(item['matched'])}`)")
-                    st.write(f"- **유사 고령자 선호도**: **{item['b_index']}점** (산출 방식: {item['weight_info']})")
-
-                    if st.button(f"👍 이 일자리 마음에 듭니다 (JOB: {j['id']})", key=j['id']):
-                        increment_b_index_in_firestore(j["id"])
-                        st.success("✅ 선택 내역이 반영되었습니다!")
+                    "weight_info
